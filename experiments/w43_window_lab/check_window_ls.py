@@ -1,6 +1,6 @@
 """check_window_ls.py: synthetic regression tests for window_ls."""
 import numpy as np
-from window_ls import S, B_FREE, B_PAR, fit, solve
+from window_ls import S, B_FREE, B_PAR, fit, solve, ray_weights
 
 
 rng = np.random.default_rng(0)
@@ -13,10 +13,10 @@ X_TRUE += np.array([0., 0., 1.5]) - X_TRUE.mean(axis=0)
 SIGMA = 1 / 800
 
 
-
-
 def unit(x):
     return x / np.linalg.norm(x)
+
+
 def noisy_ray(d):
     """Isotropic Gaussian angular noise in the ray's tangent plane."""
     d = unit(d)
@@ -24,8 +24,6 @@ def noisy_ray(d):
     e = SIGMA * (e - d * (d @ e))
     theta = np.linalg.norm(e)
     return np.cos(theta) * d + np.sinc(theta / np.pi) * e
-
-
 
 
 def scene(X=X_TRUE, n=5, dmin=2., dmax=6., mixed=False):
@@ -42,19 +40,8 @@ def scene(X=X_TRUE, n=5, dmin=2., dmax=6., mixed=False):
             for C in cameras for k in range(4)]
 
 
-
-
 def width(X):
     return np.linalg.norm(X[1] - X[0])
-
-
-
-
-def depth_weights(obs, X):
-    """Inverse estimated along-ray depth, without ground-truth leakage."""
-    return np.array([1. / ((X[k] - C) @ unit(d)) for k, C, d in obs])
-
-
 
 
 def test_equivalence(obs):
@@ -71,9 +58,10 @@ def test_equivalence(obs):
     print(f"T1 equivalence: max abs diff = {err:.3e} PASS")
 
 
-
-
 def test_pythagoras(obs):
+    """Course demo: Pythagoras for the orthogonal projection P; checks P,
+    not window_ls.
+    """
     X = X_TRUE.reshape(12)
     Xhat = fit(obs, B_FREE)["X"].reshape(12)
     Z = P @ Xhat
@@ -82,6 +70,8 @@ def test_pythagoras(obs):
     err = abs(lhs - rhs) / max(rhs, np.finfo(float).tiny)
     assert err < 1e-9, f"T2 failed: {err}"
     print(f"T2 Pythagoras: relative error = {err:.3e} PASS")
+
+
 def test_occlusion(obs):
     missing = [o for o in obs if o[0] != 3]
     single = missing + [next(o for o in obs if o[0] == 3)]
@@ -97,8 +87,6 @@ def test_occlusion(obs):
     print("T3 occlusion: " + "; ".join(results) + " PASS")
 
 
-
-
 def monte_carlo(n=2000):
     X_bad = X_TRUE.copy()
     X_bad[3, 0] += 0.16
@@ -111,7 +99,6 @@ def monte_carlo(n=2000):
           f"{'Width RMSE':>12s} {'Free %':>8s} {'Coverage %':>11s}")
     print("-" * 92)
 
-
     for condition, X, mixed in conditions:
         corner_sq = np.zeros(len(names))
         width_sq = np.zeros(len(names))
@@ -119,7 +106,7 @@ def monte_carlo(n=2000):
         for _ in range(n):
             obs = scene(X, mixed=mixed)
             par0 = fit(obs, B_PAR)["X"]
-            w = depth_weights(obs, par0)
+            w = ray_weights(obs, par0)
             free = fit(obs, B_FREE, w=w)["X"]
             ortho = (P @ free.reshape(12)).reshape(4, 3)
             hard = fit(obs, B_PAR, w=w)["X"]
@@ -130,8 +117,8 @@ def monte_carlo(n=2000):
                 corner_sq[j] += np.mean(np.sum((Y - X)**2, axis=1))
                 width_sq[j] += (width(Y) - 1.2)**2
             n_free += int(auto["model"] == "free")
-            covered += int(abs(auto["width"] - 1.2) < 1.96 * auto["width_sd"])
-
+            covered += int(abs(auto["width"] - 1.2)
+                           < 1.96 * auto["width_sd"])
 
         cr = 100 * np.sqrt(corner_sq / n)
         wr = 100 * np.sqrt(width_sq / n)
@@ -143,8 +130,6 @@ def monte_carlo(n=2000):
         assert cr[4] <= 1.25 * min(cr[0], cr[3]), (
             f"T4 {condition}: auto={cr[4]:.4f}, "
             f"free={cr[0]:.4f}, hard={cr[3]:.4f} cm")
-
-
 
 
 if __name__ == "__main__":
